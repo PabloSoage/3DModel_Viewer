@@ -720,7 +720,7 @@
                         const img = document.createElement('img');
                         img.className = 'img-fluid preview-image';
                         img.alt = model.name;
-                        img.src = `/api/v1/files/download?path=${encodeURIComponent(model.preview_image)}`;
+                        img.src = ModelPreview.src(model.preview_image);
                         previewContainer.appendChild(img);
                     } else {
                         // Show a spinner until we find preview images
@@ -851,7 +851,7 @@ const MediaCache = {
                     }
                     
                     // Find the first image to use as preview
-                    const previewImage = mediaFiles.find(file => file.media_type && file.media_type.startsWith('image/'));
+                    const previewImage = ModelPreview.pick(mediaFiles);
                     
                     if (previewImage) {
                         updateModelPreview(container.dataset.modelId, previewImage.path);
@@ -887,7 +887,7 @@ const MediaCache = {
                 const img = document.createElement('img');
                 img.className = 'img-fluid preview-image';
                 img.alt = 'Model preview';
-                img.src = `/api/v1/files/download?path=${encodeURIComponent(imagePath)}`;
+                img.src = ModelPreview.src(imagePath);
                 img.loading = 'lazy'; // Use lazy loading for better performance
                 
                 // Clear the container (remove spinner) and add the image

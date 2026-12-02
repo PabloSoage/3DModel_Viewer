@@ -8,9 +8,11 @@ import uuid
 from pathlib import Path
 import logging
 import glob
+import hashlib
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, status, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 import mimetypes
@@ -346,34 +348,31 @@ async def generate_stl_preview(
     current_user: User = Depends(get_current_active_user),
 ) -> Any:
     """
-    Generate a preview image for an STL file.
+    Return a PNG thumbnail of an STL file.
     Only allows previewing files that the current user has access to.
     Admin users can preview any file.
+
+    The thumbnail is rendered once and kept in STL_PREVIEW_DIR, keyed on the
+    file's path, size and modification time, so a model card costs a render
+    only the first time it is shown and again only when the STL changes.
     """
     # Normalize the path
     path = os.path.normpath(path)
-    
-    # Check if the path exists
-    if not os.path.exists(path):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="File not found",
-        )
-    
+
     # Check if the user has access to the path
-    if not check_path_permission(path, current_user, db):
+    if not await check_path_permission(path, current_user, db):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not enough permissions to access this file",
         )
-    
-    # Check if the path is a file
-    if os.path.isdir(path):
+
+    # Check if the path exists and is a file
+    if not os.path.isfile(path):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Path is a directory, not a file",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File not found",
         )
-    
+
     # Check if the file is an STL file
     _, ext = os.path.splitext(path)
     if ext.lower() != '.stl':
@@ -381,86 +380,95 @@ async def generate_stl_preview(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File is not an STL file",
         )
-    
-    # Create a unique filename for the preview
-    filename = str(uuid.uuid4()) + ".png"
-    preview_path = os.path.join(settings.STL_PREVIEW_DIR, filename)
-    
-    # Try to generate the preview using various tools
-    # This requires external tools to be installed
+
+    stat = os.stat(path)
+    key = hashlib.sha1(f"{path}|{stat.st_size}|{stat.st_mtime_ns}".encode()).hexdigest()
+    preview_path = os.path.join(settings.STL_PREVIEW_DIR, f"stl_{key}.png")
+    if os.path.exists(preview_path):
+        return FileResponse(preview_path, media_type="image/png")
+
+    # Render to a temporary name and rename, so a concurrent request from
+    # another worker never serves a half-written file.
+    tmp_path = f"{preview_path}.{uuid.uuid4().hex}.tmp"
     try:
-        # First attempt: Try using Python libraries (requires numpy-stl and matplotlib)
         try:
-            import numpy as np
-            from stl import mesh
-            import matplotlib.pyplot as plt
-            from mpl_toolkits import mplot3d
-            
-            # Load the STL file
-            stl_mesh = mesh.Mesh.from_file(path)
-            
-            # Create a new plot
-            figure = plt.figure(figsize=(10, 10))
-            axes = mplot3d.Axes3D(figure)
-            
-            # Add the STL mesh to the plot
-            axes.add_collection3d(mplot3d.art3d.Poly3DCollection(stl_mesh.vectors))
-            
-            # Auto scale to the mesh size
-            scale = stl_mesh.points.flatten()
-            axes.auto_scale_xyz(scale, scale, scale)
-            
-            # Set background color
-            axes.set_facecolor('white')
-            
-            # Remove axes
-            plt.axis('off')
-            
-            # Save the preview
-            plt.savefig(preview_path, bbox_inches='tight', dpi=100)
-            plt.close(figure)
-            
-            return FileResponse(preview_path, media_type="image/png")
-        
+            await run_in_threadpool(_render_stl_thumbnail, path, tmp_path)
         except ImportError:
-            # If the Python libraries are not available, try using external tools
-            pass
-        
-        # Second attempt: Try using OpenSCAD (if installed)
-        try:
-            # Create a temporary SCAD file
-            with tempfile.NamedTemporaryFile(suffix='.scad', delete=False) as scad_file:
-                scad_content = f'import("{path}");\n'
-                scad_file.write(scad_content.encode('utf-8'))
-                scad_path = scad_file.name
-            
-            # Use OpenSCAD to generate the preview
-            subprocess.run(
-                ['openscad', '-o', preview_path, '--imgsize=800,800', scad_path],
-                check=True
-            )
-            
-            # Clean up temporary file
-            os.unlink(scad_path)
-            
-            return FileResponse(preview_path, media_type="image/png")
-        
-        except (subprocess.SubprocessError, FileNotFoundError):
-            # If OpenSCAD is not available, try another method
-            pass
-        
-        # If all attempts fail, return an error
+            # numpy-stl or matplotlib missing: try OpenSCAD instead
+            await run_in_threadpool(_render_stl_openscad, path, tmp_path)
+        os.replace(tmp_path, preview_path)
+    except (ImportError, subprocess.SubprocessError, FileNotFoundError):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate STL preview. Required tools are not installed.",
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="STL previews need numpy-stl and matplotlib, or OpenSCAD.",
         )
-    
     except Exception as e:
-        # If the preview file was created but there was an error, clean it up
-        if os.path.exists(preview_path):
-            os.unlink(preview_path)
-        
+        logger.error(f"Error generating STL preview for {path}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error generating STL preview: {str(e)}",
         )
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+    return FileResponse(preview_path, media_type="image/png")
+
+
+# Faces drawn in a thumbnail. Beyond this the mesh is thinned evenly: at
+# thumbnail size the difference does not show, and the render stays quick.
+MAX_THUMBNAIL_FACES = 150_000
+
+
+def _render_stl_thumbnail(stl_path: str, out_path: str) -> None:
+    """Shaded render of an STL with matplotlib, in the viewer's colours."""
+    import numpy as np
+    from stl import mesh
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    tris = mesh.Mesh.from_file(stl_path).vectors
+    if len(tris) > MAX_THUMBNAIL_FACES:
+        tris = tris[:: -(-len(tris) // MAX_THUMBNAIL_FACES)]
+
+    # Lambert shading from a light above and in front, as in the 3-D viewer
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
+    light = np.array([0.4, -0.5, 0.75])
+    light /= np.linalg.norm(light)
+    shade = 0.35 + 0.65 * np.abs(normals @ light)
+    base = np.array([0x22, 0x8B, 0x22]) / 255  # the viewer's material colour
+    colours = np.clip(base[None, :] * shade[:, None] * 1.6, 0, 1)
+
+    fig = Figure(figsize=(6, 6), dpi=100, facecolor="#f0f0f0")
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(projection="3d", facecolor="#f0f0f0")
+    ax.add_collection3d(Poly3DCollection(tris, facecolors=colours, edgecolors="none"))
+
+    lo, hi = tris.reshape(-1, 3).min(axis=0), tris.reshape(-1, 3).max(axis=0)
+    centre, half = (lo + hi) / 2, (hi - lo).max() / 2 or 1.0
+    ax.set_xlim(centre[0] - half, centre[0] + half)
+    ax.set_ylim(centre[1] - half, centre[1] + half)
+    ax.set_zlim(centre[2] - half, centre[2] + half)
+    ax.set_box_aspect((1, 1, 1))
+    ax.view_init(elev=25, azim=-60)
+    ax.set_axis_off()
+    fig.subplots_adjust(0, 0, 1, 1)
+    fig.savefig(out_path, format="png", facecolor=fig.get_facecolor())
+
+
+def _render_stl_openscad(stl_path: str, out_path: str) -> None:
+    """Fallback render with OpenSCAD, when it is installed."""
+    with tempfile.NamedTemporaryFile(suffix='.scad', delete=False) as scad_file:
+        scad_file.write(f'import("{stl_path}");\n'.encode('utf-8'))
+        scad_path = scad_file.name
+    try:
+        subprocess.run(
+            ['openscad', '-o', out_path, '--export-format', 'png', '--imgsize=800,800', scad_path],
+            check=True,
+            capture_output=True,
+        )
+    finally:
+        os.unlink(scad_path)

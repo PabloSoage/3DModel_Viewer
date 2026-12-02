@@ -11,11 +11,11 @@ An asynchronous web application to manage, browse, and visualize 3D models (STL)
       * Role-Based Access Control (RBAC): Distinct Admin and standard User privileges.
       * Granular access control: Users only see and access 3D models explicitly assigned to them by an Administrator.
   * **Multi-Worker Concurrency:** File-based caching mechanism and process locking (`ModelsCache`) to synchronize dynamic directory scanning across multiple Uvicorn workers.
-  * **File Explorer:** Server-side file system navigation capable of generating STL preview images via Python (`numpy-stl`/`matplotlib`) or OpenSCAD.
+  * **File Explorer:** Server-side file system navigation capable of generating STL preview images via Python (`numpy-stl`/`matplotlib`) or OpenSCAD. Thumbnails are rendered once and cached until the STL changes.
 
 ## Screenshots
 
-The model library. Each card is a folder under `MODELS_BASE_DIR`, shown with the image chosen as its preview:
+The model library. Each card is a folder under `MODELS_BASE_DIR`, shown with the preview chosen for it: a picture, or an STL that the server renders into a thumbnail and keeps. A folder without a chosen preview shows its first picture, or else its first STL:
 
 ![Model library](docs/screenshots/models.png)
 
@@ -27,7 +27,7 @@ The same viewer in wireframe mode:
 
 ![Wireframe mode](docs/screenshots/wireframe.png)
 
-The models in the screenshots are demo shapes generated for them (torus knots, a vase, a gear and a nut). The previews are renders of each STL saved in its folder and set with **Set as Preview**.
+The models in the screenshots are demo shapes generated for them (torus knots, a vase, a gear and a nut).
 
 ## Technology Stack
 
