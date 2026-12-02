@@ -79,7 +79,7 @@ async def login_page(
     if admin_user and admin_user.is_active and verify_password("admin", admin_user.hashed_password):
         show_default_hint = True
     return templates.TemplateResponse(
-        "login.html", {"request": request, "show_default_hint": show_default_hint}
+        request, "login.html", {"request": request, "show_default_hint": show_default_hint}
     )
 
 # Función auxiliar para manejar la autenticación con cookies
@@ -116,7 +116,7 @@ async def models_page(
     try:
         # Intentar obtener usuario con token de cookie o encabezado
         current_user = await get_current_user_from_cookie(token, request, db)
-        return templates.TemplateResponse("models.html", {"request": request, "user": current_user})
+        return templates.TemplateResponse(request, "models.html", {"request": request, "user": current_user})
     except HTTPException:
         # Si no está autenticado, redirigir a la página de login
         return RedirectResponse(url="/login", status_code=302)
@@ -137,7 +137,7 @@ async def admin_models_page(
                 status_code=status.HTTP_403_FORBIDDEN, 
                 detail="The user doesn't have enough privileges"
             )
-        return templates.TemplateResponse("admin_models.html", {"request": request, "user": current_user})
+        return templates.TemplateResponse(request, "admin_models.html", {"request": request, "user": current_user})
     except HTTPException as e:
         if e.status_code == 401:
             # Si no está autenticado, redirigir a la página de login
@@ -158,7 +158,7 @@ async def explorer_page(
     try:
         # Intentar obtener usuario con token de cookie o encabezado
         current_user = await get_current_user_from_cookie(token, request, db)
-        return templates.TemplateResponse("explorer.html", {"request": request, "model_id": model_id, "user": current_user})
+        return templates.TemplateResponse(request, "explorer.html", {"request": request, "model_id": model_id, "user": current_user})
     except HTTPException:
         # Si no está autenticado, redirigir a la página de login
         return RedirectResponse(url="/login", status_code=302)
@@ -179,7 +179,7 @@ async def admin_users_page(
                 status_code=status.HTTP_403_FORBIDDEN, 
                 detail="The user doesn't have enough privileges"
             )
-        return templates.TemplateResponse("admin_users.html", {"request": request, "user": current_user})
+        return templates.TemplateResponse(request, "admin_users.html", {"request": request, "user": current_user})
     except HTTPException as e:
         if e.status_code == 401:
             # Si no está autenticado, redirigir a la página de login
@@ -203,7 +203,7 @@ async def admin_settings_page(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="The user doesn't have enough privileges"
             )
-        return templates.TemplateResponse("admin_settings.html", {"request": request, "user": current_user})
+        return templates.TemplateResponse(request, "admin_settings.html", {"request": request, "user": current_user})
     except HTTPException as e:
         if e.status_code == 401:
             return RedirectResponse(url="/login", status_code=302)
