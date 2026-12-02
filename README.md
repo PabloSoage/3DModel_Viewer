@@ -13,6 +13,22 @@ An asynchronous web application to manage, browse, and visualize 3D models (STL)
   * **Multi-Worker Concurrency:** File-based caching mechanism and process locking (`ModelsCache`) to synchronize dynamic directory scanning across multiple Uvicorn workers.
   * **File Explorer:** Server-side file system navigation capable of generating STL preview images via Python (`numpy-stl`/`matplotlib`) or OpenSCAD.
 
+## Screenshots
+
+The model library. Each card is a folder under `MODELS_BASE_DIR`, shown with the image chosen as its preview:
+
+![Model library](docs/screenshots/models.png)
+
+The file explorer with an STL open in the Three.js viewer:
+
+![STL viewer](docs/screenshots/viewer.png)
+
+The same viewer in wireframe mode:
+
+![Wireframe mode](docs/screenshots/wireframe.png)
+
+The models in the screenshots are demo shapes generated for them (torus knots, a vase, a gear and a nut). The previews are renders of each STL saved in its folder and set with **Set as Preview**.
+
 ## Technology Stack
 
 **Backend:**
